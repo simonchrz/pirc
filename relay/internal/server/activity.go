@@ -94,7 +94,8 @@ func (s *Server) clearActivityHandle(id sessionID, handle string) {
 // and answers it. The handle is the gateway's for the activity's push
 // token, opaque to the relay as a push handle is, and is kept in memory
 // for the session's life. Only clients send it, and the session must be
-// live; registering again replaces the handle.
+// live; registering again replaces the handle. Registering also pushes an
+// update the host sent while no handle was registered yet.
 func (s *Server) setActivity(c *conn, requestID string, ref *pb.SessionRef, handle string, register bool) *frameError {
 	if requestID == "" || len(requestID) > MaxIDBytes {
 		return invalid("a request ID is needed, of at most 128 bytes")
@@ -117,9 +118,15 @@ func (s *Server) setActivity(c *conn, requestID string, ref *pb.SessionRef, hand
 	} else {
 		se.activityHandle = ""
 	}
+	pending := se.pendingActivity
+	se.pendingActivity = nil
 	s.mu.Unlock()
 	if register {
 		s.log.Info("registered a live activity", "label", c.label, "session", ref.GetSessionId())
+		if pending != nil {
+			// An update that arrived before the handle: push it now.
+			s.activity.push(id, handle, activityEventUpdate, pending)
+		}
 	} else {
 		s.log.Info("unregistered a live activity", "label", c.label, "session", ref.GetSessionId())
 	}
@@ -131,7 +138,7 @@ func (s *Server) setActivity(c *conn, requestID string, ref *pb.SessionRef, hand
 // its sessions and pushes it on to whoever registered a handle for the
 // session. The relay does not read the content: status and detail go to
 // the gateway as the app and the extension agreed. A session with no
-// handle registered is left alone.
+// handle registered keeps its last update for when the handle arrives.
 func (s *Server) activityUpdate(c *conn, u *pb.ActivityUpdate) *frameError {
 	ref := u.GetSession()
 	if !validRef(ref) {
@@ -142,6 +149,7 @@ func (s *Server) activityUpdate(c *conn, u *pb.ActivityUpdate) *frameError {
 		return invalid("activity status or detail is too long")
 	}
 	id := idOf(ref)
+	content, _ := json.Marshal(map[string]string{"status": status, "detail": detail})
 	s.mu.Lock()
 	se, ok := s.sessions[id]
 	if !ok || se.owner != c {
@@ -149,12 +157,16 @@ func (s *Server) activityUpdate(c *conn, u *pb.ActivityUpdate) *frameError {
 		return errNotYours
 	}
 	handle := se.activityHandle
-	s.mu.Unlock()
 	if handle == "" {
-		// No Live Activity registered for this session; nothing to push.
+		// The app registers its handle once the activity's push
+		// token arrived, which can be after this first update. Keep
+		// the last one and push it when the handle arrives.
+		se.pendingActivity = content
+		s.mu.Unlock()
 		return nil
 	}
-	content, _ := json.Marshal(map[string]string{"status": status, "detail": detail})
+	se.pendingActivity = nil
+	s.mu.Unlock()
 	s.activity.push(id, handle, activityEventUpdate, content)
 	return nil
 }

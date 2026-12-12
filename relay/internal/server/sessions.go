@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/json"
 	"time"
 
 	"github.com/coder/websocket"
@@ -50,6 +51,11 @@ type session struct {
 	// ActivityUpdate. In memory only; it dies with the session, whose
 	// end the relay pushes as an end.
 	activityHandle string
+	// The last ActivityUpdate the host sent while no handle was yet
+	// registered: the app registers its handle once the activity's
+	// push token arrived, which can be after the first update. The
+	// last one is kept and pushed when the handle arrives.
+	pendingActivity json.RawMessage
 }
 
 type frameError struct {

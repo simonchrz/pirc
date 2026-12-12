@@ -109,6 +109,34 @@ func TestActivityUpdatePushesContent(t *testing.T) {
 	}
 }
 
+// An update that arrives before the handle is kept and pushed when the
+// handle is registered: the app registers once the activity's push token
+// arrived, which can be after the turn that raised the update ended. The
+// last update before the registration is the one pushed.
+func TestActivityUpdateBufferedUntilRegister(t *testing.T) {
+	g := startActivityGateway(t)
+	r := startRelayWith(t, func(c *Config) { c.PushGateway = g.url })
+	host := r.registered(registry.RoleHost, "desk")
+	s1 := ref(host, "s-1", "i-1")
+	host.send(announce(s1, "working"))
+	phone := r.registered(registry.RoleClient, "phone")
+
+	host.send(activityUpdateFrame(s1, "done", "finished"))
+	host.send(activityUpdateFrame(s1, "later", "question"))
+	if p, ok := g.next(100 * time.Millisecond); ok {
+		t.Fatalf("pushed before the handle was registered: %+v", p)
+	}
+
+	registerActivity(phone, s1, "h-act")
+	p, ok := g.next(5 * time.Second)
+	if !ok {
+		t.Fatal("no buffered push after the register")
+	}
+	if p.Handle != "h-act" || p.Event != "update" || p.Status != "later" || p.Detail != "question" {
+		t.Fatalf("push = %+v", p)
+	}
+}
+
 // The session's end is pushed as an end, so the activity goes away.
 func TestActivityEndOnSessionEnd(t *testing.T) {
 	g := startActivityGateway(t)
