@@ -1117,6 +1117,23 @@ Message groups:
   the key's label, without the handle. `pirc-relay list` shows it too.
   Every client is treated alike: the web app's server, which notifies its
   browsers itself, never registers.
+- **Live Activity** (section 12, step 13): beside the wake, a client may
+  show a running session on the phone's lock screen and in the Dynamic
+  Island. It registers the activity's push handle for one session with
+  `RegisterActivity` and removes it with `UnregisterActivity`; each is
+  answered by `ActivityChanged`, or an `Error` with the request ID
+  (`INVALID` for no handle or one too long, `SESSION_NOT_FOUND` for a
+  session that is not live, `PERMISSION_DENIED` from a host). The handle
+  belongs to the session, is held only in memory, never in the registry,
+  and dies with the session, since an activity belongs to a running
+  session and not to a key; registering again replaces it. The session's
+  host sends its state with `ActivityUpdate`, a status and a detail of at
+  most 64 and 512 bytes, and the relay ends the activity when the session
+  ends. The relay passes the content to the push gateway and the gateway
+  to Apple without reading either, as the relay does not read a payload,
+  so the content's shape is a contract between the extension and the app
+  alone; a handle the gateway no longer knows is dropped, as a wake
+  handle is (`docs/gateway.md`).
 - **The read-only key** (section 12, step 13): a client,
   under its own key, registers a second key with `RegisterReadKey`,
   answered by `KeyChanged`; one per client, registering another replacing

@@ -45,6 +45,11 @@ type session struct {
 	payload     []byte
 	announcedAt time.Time
 	attached    map[*conn]struct{}
+	// The gateway's handle for this session's Live Activity, set by
+	// a client's RegisterActivity and pushed to on the host's
+	// ActivityUpdate. In memory only; it dies with the session, whose
+	// end the relay pushes as an end.
+	activityHandle string
 }
 
 type frameError struct {
@@ -181,6 +186,23 @@ func (s *Server) handle(c *conn, f *pb.Frame) *frameError {
 			return denied("only clients register for push")
 		}
 		return s.setPush(c, b.UnregisterPush.GetRequestId(), "", false)
+	case *pb.Frame_RegisterActivity:
+		if host {
+			return denied("only clients register an activity")
+		}
+		a := b.RegisterActivity
+		return s.setActivity(c, a.GetRequestId(), a.GetSession(), a.GetHandle(), true)
+	case *pb.Frame_UnregisterActivity:
+		if host {
+			return denied("only clients unregister an activity")
+		}
+		u := b.UnregisterActivity
+		return s.setActivity(c, u.GetRequestId(), u.GetSession(), "", false)
+	case *pb.Frame_ActivityUpdate:
+		if !host {
+			return denied("only hosts send activity content")
+		}
+		return s.activityUpdate(c, b.ActivityUpdate)
 	case *pb.Frame_Routed:
 		if host {
 			return s.routeFromHost(c, b.Routed)
@@ -258,6 +280,9 @@ func (s *Server) announce(c *conn, a *pb.SessionAnnounce) *frameError {
 
 // endLocked removes a session and tells subscribers and attached clients.
 func (s *Server) endLocked(id sessionID, se *session) {
+	if handle := se.activityHandle; handle != "" {
+		s.activity.push(id, handle, activityEventEnd, nil)
+	}
 	delete(s.sessions, id)
 	se.owner.sessions--
 	ended, err := s.encode(&pb.Frame{Body: &pb.Frame_SessionEnded{SessionEnded: &pb.SessionEnded{Session: se.ref}}})

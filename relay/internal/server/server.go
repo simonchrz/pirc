@@ -146,7 +146,8 @@ type Server struct {
 	keysSent    []byte
 
 	// Nil without a push gateway.
-	waker *waker
+	waker    *waker
+	activity *activityPusher
 }
 
 func New(cfg Config) (*Server, error) {
@@ -168,6 +169,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.PushGateway != "" {
 		s.waker = newWaker(s)
+		s.activity = newActivityPusher(s)
 	}
 	return s, nil
 }

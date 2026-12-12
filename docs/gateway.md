@@ -32,6 +32,17 @@ systemd unit.
   environment. On `404` or `410`
   the relay drops the registration, and the app registers again when it is
   next opened; on anything else it keeps it.
+- **`POST /v1/activity`**, from a relay, with `{"handle": …, "event": "update"|"end", "contentState": …}`.
+  It updates or ends the Live Activity behind the handle. `contentState`
+  is the app's own JSON and passes to Apple as the activity's content,
+  unread by the gateway, as the relay does not read it. Live Activities
+  are an Apple feature, so a wake handle or an `fcm` handle is refused.
+  The answer is `200` when the push service took the update, `410` when
+  the handle or its token is no longer valid, `429` with `Retry-After`,
+  `502` when the push service refused for another reason, or `503` with
+  `Retry-After` when the gateway has no credentials for the handle's
+  platform or APNs environment. On `404` or `410` the relay drops the
+  activity handle, as it does a wake registration.
 - **`GET /healthz`** answers `OK`.
 
 No call needs authentication: the push carries nothing worth taking, and
@@ -61,6 +72,12 @@ handles. That is enough for now.
   category, thread or collapse ID.
 - **FCM**: a data-only message, `{"wake": "1"}`, high priority, kept for
   24 hours. There is no notification block and no collapse key.
+- **APNs Live Activity**: `apns-push-type: liveactivity`,
+  `apns-priority: 10`, `<app>.push-type.liveactivity` as `apns-topic`,
+  with the body
+  `{"aps": {"timestamp": …, "event": "update"|"end", "content-state": …}}`.
+  The gateway does not read `content-state`; an update carries the new
+  content, an end clears the activity. Only Apple gets these.
 
 ### When a token is gone
 

@@ -77,6 +77,16 @@ message Frame {
     // Client to relay: taking its own key off the registry.
     LeaveRelay leave_relay = 64;
 
+    // Client to relay: show this session's progress as an Apple Live
+    // Activity, woken through the push gateway when its state changes; the
+    // host sends the content (docs/design.md, section 12).
+    RegisterActivity register_activity = 65;
+    UnregisterActivity unregister_activity = 66;
+    ActivityChanged activity_changed = 67;
+    // Host to relay: a session's Live Activity content now, pushed on
+    // without the relay reading it.
+    ActivityUpdate activity_update = 68;
+
     // Either direction. Any Error during login closes the connection;
     // after login it stays open. A message that is not a binary, decodable
     // Frame is answered with INVALID and closes the connection; one larger
@@ -378,6 +388,54 @@ message UnregisterPush {
 // has been sent them, changed, before this.
 message PushChanged {
   string request_id = 1;
+}
+
+// Client to relay: show this session's progress as an Apple Live Activity
+// on the lock screen, pushed through the gateway when its state changes
+// (docs/design.md, section 12). The handle is the gateway's for the
+// activity's push token, opaque to the relay as RegisterPush's handle is.
+// One handle per session, kept in memory for the session's life and never
+// in the registry: it dies with the session, whose end the relay pushes as
+// an end. The session must be live, and registering again replaces the
+// handle, as the app does whenever it starts the activity or the system
+// hands it a new token. Answered by ActivityChanged, or Error with the
+// request_id: INVALID for an empty handle or one over 1 KiB,
+// SESSION_NOT_FOUND when no such session is live. Only clients.
+message RegisterActivity {
+  string request_id = 1;
+  // The session the Live Activity is for.
+  SessionRef session = 2;
+  // The gateway's handle for the activity's push token.
+  string handle = 3;
+}
+
+// Client to relay: stop pushing this session's Live Activity, dropping its
+// handle. Answered by ActivityChanged, also when none was registered. Only
+// clients.
+message UnregisterActivity {
+  string request_id = 1;
+  SessionRef session = 2;
+}
+
+// Relay to client: the activity registration is changed.
+message ActivityChanged {
+  string request_id = 1;
+}
+
+// Host to relay: the Live Activity content of a session this connection
+// owns now. The relay passes status and detail on to the gateway for
+// whoever registered a handle for the session, without reading them: the
+// schema — what status may be and how detail reads — belongs to the app
+// and the extension, not the relay. A session with no handle registered is
+// left alone. status is at most 64 bytes and detail at most 512, else
+// INVALID.
+message ActivityUpdate {
+  // The session, live on the connection that sends this.
+  SessionRef session = 1;
+  // The activity's state, passed on as it is.
+  string status = 2;
+  // A short line about it, passed on as it is; empty is fine.
+  string detail = 3;
 }
 
 // Client to relay, under its own key: register public_key as its read-only
