@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { create } from "@bufbuild/protobuf";
-import { NoticeKind, QuestionSchema } from "@pirc/protocol";
+import { NoticeKind, NoticeSchema, QuestionSchema, SessionRefSchema } from "@pirc/protocol";
 
 import type { AgentMessage } from "../src/convert.ts";
-import { nextNumber, noticeText, NOTICE_CHARS, plainText, questionNotice, turnNotice } from "../src/notice.ts";
+import { activityStatus, activityUpdateFrame, nextNumber, noticeText, NOTICE_CHARS, plainText, questionNotice, turnNotice } from "../src/notice.ts";
 
 const reply = (o: object): AgentMessage => ({ role: "assistant", content: [], stopReason: "stop", timestamp: 0, ...o }) as unknown as AgentMessage;
 
@@ -77,4 +77,36 @@ test("a turn's notice: finished with its text, failed with the error, none for a
 test("a question's notice: its title and message", () => {
   const n = questionNotice(create(QuestionSchema, { id: "q", title: "Delete it?", message: "`build/` goes" }), 3n);
   assert.deepEqual([n.number, n.kind, n.text], [3n, NoticeKind.QUESTION, "Delete it? build/ goes"]);
+});
+
+test("the Live Activity status a notice kind maps to, and the frame for the relay", () => {
+  assert.equal(activityStatus(NoticeKind.FINISHED), "finished");
+  assert.equal(activityStatus(NoticeKind.FAILED), "failed");
+  assert.equal(activityStatus(NoticeKind.QUESTION), "question");
+  assert.equal(activityStatus(NoticeKind.UNSPECIFIED), undefined);
+
+  const ref = create(SessionRefSchema, { hostKey: new Uint8Array(32), sessionId: "s1", instanceId: "i1" });
+  const done = activityUpdateFrame(ref, create(NoticeSchema, { number: 7n, kind: NoticeKind.FINISHED, text: "All done" }));
+  assert.equal(done?.body.case, "activityUpdate");
+  if (done?.body.case === "activityUpdate") {
+    assert.equal(done.body.value.status, "finished");
+    assert.equal(done.body.value.detail, "All done");
+    assert.equal(done.body.value.session?.sessionId, "s1");
+  }
+  // A kind that shows nothing gets no frame, so the relay is not asked.
+  assert.equal(activityUpdateFrame(ref, create(NoticeSchema, { number: 8n, kind: NoticeKind.UNSPECIFIED, text: "" })), undefined);
+});
+
+test("the Live Activity detail stays within the relay's 512-byte limit", () => {
+  const ref = create(SessionRefSchema, { hostKey: new Uint8Array(32), sessionId: "s1", instanceId: "i1" });
+  // The most a notice's text can hold is NOTICE_CHARS code points, and emoji
+  // are the widest code points get in UTF-8, four bytes each: the detail's
+  // worst case. The relay refuses a longer detail and drops the update.
+  const widest = noticeText("😀".repeat(NOTICE_CHARS));
+  const frame = activityUpdateFrame(ref, create(NoticeSchema, { number: 1n, kind: NoticeKind.QUESTION, text: widest }));
+  assert.equal(frame?.body.case, "activityUpdate");
+  if (frame?.body.case === "activityUpdate") {
+    const bytes = new TextEncoder().encode(frame.body.value.detail).length;
+    assert.ok(bytes <= 512, `detail is ${bytes} bytes, the relay allows 512`);
+  }
 });

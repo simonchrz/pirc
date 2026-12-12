@@ -2,8 +2,8 @@
 // section 12, step 13): a turn that ended, not by an abort; a turn that
 // failed; a question. The rules are the web app's server's before the
 // notice moved here (docs/web.md, section 6).
-import { create } from "@bufbuild/protobuf";
-import { NoticeKind, NoticeSchema, type Notice, type Question } from "@pirc/protocol";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
+import { FrameSchema, NoticeKind, NoticeSchema, SessionRefSchema, type Frame, type Notice, type Question } from "@pirc/protocol";
 
 import type { AgentMessage } from "./convert.ts";
 
@@ -105,4 +105,31 @@ export function turnNotice(reply: AgentMessage | undefined, number: bigint): Not
 
 export function questionNotice(q: Question, number: bigint): Notice {
   return create(NoticeSchema, { number, kind: NoticeKind.QUESTION, text: noticeText(plainText([q.title, q.message].join("\n"))) });
+}
+
+// The status a Live Activity shows for a notice kind, as the app reads it
+// from its ContentState: the three a session raises, and nothing for the
+// unspecified one. Relay and gateway pass it on without reading it
+// (docs/gateway.md); its shape is the contract between the extension and
+// the app, not something either of them interprets.
+export function activityStatus(kind: NoticeKind): string | undefined {
+  switch (kind) {
+    case NoticeKind.FINISHED:
+      return "finished";
+    case NoticeKind.FAILED:
+      return "failed";
+    case NoticeKind.QUESTION:
+      return "question";
+    default:
+      return undefined;
+  }
+}
+
+// The ActivityUpdate carrying a session's notice to the Live Activity the
+// app registered for it, for the relay to push to APNs; none for a kind
+// that shows nothing. Status and detail go on as they are.
+export function activityUpdateFrame(ref: MessageInitShape<typeof SessionRefSchema>, notice: Notice): Frame | undefined {
+  const status = activityStatus(notice.kind);
+  if (status === undefined) return undefined;
+  return create(FrameSchema, { body: { case: "activityUpdate", value: { session: ref, status, detail: notice.text } } });
 }

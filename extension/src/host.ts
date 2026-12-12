@@ -27,6 +27,7 @@ import type { PiFrameKind } from "./pircd/wire.ts";
 import { ComputerJoin, joinWidget, qrLines } from "./join.ts";
 import { Hosted, HOSTED_PAYLOAD_BYTES, type HostedStatus } from "./hosted.ts";
 import { errorText, Live, REQUESTS, type NoticeMemo, type Sink } from "./live.ts";
+import { activityUpdateFrame } from "./notice.ts";
 import { Uploads, type Saved } from "./attachments.ts";
 import { builtInLauncher, LAUNCH_ENV, LauncherChoice, piCommand, runnable, type Launcher } from "./launch.ts";
 import { envReport, herdrAt, Launching, ownReport, parseLaunch, tmuxAt } from "./launching.ts";
@@ -840,9 +841,19 @@ export class Host implements Sink {
     let sent: boolean | undefined;
     try {
       if (this.hosted) sent = this.hosted.announce(live, push);
-      else sent = this.conn?.send(create(FrameSchema, {
-        body: { case: "sessionAnnounce", value: { session: live.ref, payload: live.announcementBytes(), push } },
-      }));
+      else {
+        sent = this.conn?.send(create(FrameSchema, {
+          body: { case: "sessionAnnounce", value: { session: live.ref, payload: live.announcementBytes(), push } },
+        }));
+        // Live Activity (self-hosted): when this announcement carries a fresh
+        // notice, hand the relay the status to show on the lock screen, for
+        // the activity the app registered for the session. Hosted and carried
+        // sessions go through pircd, which does not send these yet.
+        if (sent && push && live.notice.notice) {
+          const activity = activityUpdateFrame(live.ref, live.notice.notice);
+          if (activity) this.conn?.send(activity);
+        }
+      }
     } catch (e) {
       this.fail("announce", e);
       return;
