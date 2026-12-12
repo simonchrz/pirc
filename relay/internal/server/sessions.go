@@ -56,6 +56,10 @@ type session struct {
 	// push token arrived, which can be after the first update. The
 	// last one is kept and pushed when the handle arrives.
 	pendingActivity json.RawMessage
+	// The last content the host sent, with or without a handle: the end
+	// of the activity carries it, since the app's widget decodes every
+	// push's content state and drops one it cannot read.
+	lastActivity json.RawMessage
 }
 
 type frameError struct {
@@ -287,7 +291,7 @@ func (s *Server) announce(c *conn, a *pb.SessionAnnounce) *frameError {
 // endLocked removes a session and tells subscribers and attached clients.
 func (s *Server) endLocked(id sessionID, se *session) {
 	if handle := se.activityHandle; handle != "" {
-		s.activity.push(id, handle, activityEventEnd, nil)
+		s.activity.push(id, handle, activityEventEnd, endContent(se.lastActivity))
 	}
 	delete(s.sessions, id)
 	se.owner.sessions--

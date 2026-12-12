@@ -112,6 +112,13 @@ func TestAPNsSendActivity(t *testing.T) {
 	if !strings.Contains(calls[0].payload, `"event":"end"`) {
 		t.Fatalf("end payload %s", calls[0].payload)
 	}
+	// It is dismissed at once; an update is not dismissed at all.
+	if !strings.Contains(calls[0].payload, fmt.Sprintf(`"dismissal-date":%d`, now.Unix())) {
+		t.Fatalf("end payload without dismissal-date: %s", calls[0].payload)
+	}
+	if strings.Contains(c.payload, "dismissal-date") {
+		t.Fatalf("update payload with dismissal-date: %s", c.payload)
+	}
 
 	// Gone the way a wake is: 410, or 400 BadDeviceToken.
 	mu.Lock()

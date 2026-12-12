@@ -192,6 +192,10 @@ type activityAPS struct {
 	Timestamp    int64           `json:"timestamp"`
 	Event        string          `json:"event"`
 	ContentState json.RawMessage `json:"content-state"`
+	// For an end: when the system takes the activity off the lock
+	// screen. Without it an ended activity stays there for up to four
+	// hours; an end comes when the session is gone, so at once.
+	DismissalDate int64 `json:"dismissal-date,omitempty"`
 }
 
 // activityPayload builds a Live Activity push's body: the event and the
@@ -200,9 +204,13 @@ func activityPayload(now time.Time, event string, contentState json.RawMessage) 
 	if len(contentState) == 0 {
 		contentState = json.RawMessage("{}")
 	}
+	aps := activityAPS{Timestamp: now.Unix(), Event: event, ContentState: contentState}
+	if event == activityEnd {
+		aps.DismissalDate = now.Unix()
+	}
 	return json.Marshal(struct {
 		APS activityAPS `json:"aps"`
-	}{APS: activityAPS{Timestamp: now.Unix(), Event: event, ContentState: contentState}})
+	}{APS: aps})
 }
 
 // SendActivity sends a Live Activity push to t: an update with new

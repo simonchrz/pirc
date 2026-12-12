@@ -156,6 +156,7 @@ func (s *Server) activityUpdate(c *conn, u *pb.ActivityUpdate) *frameError {
 		s.mu.Unlock()
 		return errNotYours
 	}
+	se.lastActivity = content
 	handle := se.activityHandle
 	if handle == "" {
 		// The app registers its handle once the activity's push
@@ -169,4 +170,15 @@ func (s *Server) activityUpdate(c *conn, u *pb.ActivityUpdate) *frameError {
 	s.mu.Unlock()
 	s.activity.push(id, handle, activityEventUpdate, content)
 	return nil
+}
+
+// endContent is the content state an activity's end carries: the last the
+// host sent, or a finished one with no detail for a session that never sent
+// any. Never empty: the widget cannot decode an empty state.
+func endContent(last json.RawMessage) json.RawMessage {
+	if len(last) > 0 {
+		return last
+	}
+	content, _ := json.Marshal(map[string]string{"status": "finished", "detail": ""})
+	return content
 }

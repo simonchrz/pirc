@@ -77,7 +77,9 @@ handles. That is enough for now.
   with the body
   `{"aps": {"timestamp": …, "event": "update"|"end", "content-state": …}}`.
   The gateway does not read `content-state`; an update carries the new
-  content, an end clears the activity. Only Apple gets these.
+  content, an end the last content (the relay's, never empty, since the
+  app's widget decodes it) and a `dismissal-date` of now, so that the
+  activity leaves the lock screen at once. Only Apple gets these.
 
 ### When a token is gone
 

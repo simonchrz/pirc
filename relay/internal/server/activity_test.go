@@ -152,7 +152,33 @@ func TestActivityEndOnSessionEnd(t *testing.T) {
 	if !ok {
 		t.Fatal("no end push")
 	}
-	if p.Handle != "h-act" || p.Event != "end" {
+	// With no content sent, the end still carries one the widget can
+	// decode.
+	if p.Handle != "h-act" || p.Event != "end" || p.Status != "finished" || p.Detail != "" {
+		t.Fatalf("push = %+v", p)
+	}
+}
+
+// The end carries the last content the host sent, so the widget decodes it.
+func TestActivityEndCarriesLastContent(t *testing.T) {
+	g := startActivityGateway(t)
+	r := startRelayWith(t, func(c *Config) { c.PushGateway = g.url })
+	host := r.registered(registry.RoleHost, "desk")
+	s1 := ref(host, "s-1", "i-1")
+	host.send(announce(s1, "working"))
+	phone := r.registered(registry.RoleClient, "phone")
+	registerActivity(phone, s1, "h-act")
+	host.send(activityUpdateFrame(s1, "failed", "boom"))
+	if _, ok := g.next(5 * time.Second); !ok {
+		t.Fatal("no update push")
+	}
+
+	host.send(&pb.Frame{Body: &pb.Frame_SessionEnd{SessionEnd: &pb.SessionEnd{Session: s1}}})
+	p, ok := g.next(5 * time.Second)
+	if !ok {
+		t.Fatal("no end push")
+	}
+	if p.Event != "end" || p.Status != "failed" || p.Detail != "boom" {
 		t.Fatalf("push = %+v", p)
 	}
 }
