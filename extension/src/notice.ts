@@ -125,11 +125,55 @@ export function activityStatus(kind: NoticeKind): string | undefined {
   }
 }
 
-// The ActivityUpdate carrying a session's notice to the Live Activity the
-// app registered for it, for the relay to push to APNs; none for a kind
-// that shows nothing. Status and detail go on as they are.
-export function activityUpdateFrame(ref: MessageInitShape<typeof SessionRefSchema>, notice: Notice): Frame | undefined {
-  const status = activityStatus(notice.kind);
-  if (status === undefined) return undefined;
-  return create(FrameSchema, { body: { case: "activityUpdate", value: { session: ref, status, detail: notice.text } } });
+// The status of a turn under way: the app's "running".
+export const ACTIVITY_RUNNING = "running";
+
+// What a session's Live Activity shows now.
+export interface ActivityContent {
+  status: string;
+  detail: string;
+}
+
+// The Live Activity content an announcement stands for: "running" while the
+// agent works, else the status of its latest notice with the notice's text,
+// and nothing for a session that has raised none yet. A muted session is
+// shown too: the lock screen's activity is silent, unlike a notification.
+export function activityContent(a: { working: boolean; notice?: Notice }): ActivityContent | undefined {
+  if (a.working) return { status: ACTIVITY_RUNNING, detail: "" };
+  const status = a.notice && activityStatus(a.notice.kind);
+  return status ? { status, detail: a.notice!.text } : undefined;
+}
+
+// The ActivityUpdate carrying a session's content to the Live Activity the
+// app registered for it, for the relay to push to APNs. Status and detail
+// go on as they are.
+export function activityUpdateFrame(ref: MessageInitShape<typeof SessionRefSchema>, c: ActivityContent): Frame {
+  return create(FrameSchema, { body: { case: "activityUpdate", value: { session: ref, status: c.status, detail: c.detail } } });
+}
+
+// The content last sent for each session on one relay connection, so that
+// an announcement that changed nothing the activity shows sends nothing, and
+// one that did sends it once. Cleared when the connection comes back, since
+// a relay that restarted holds nothing; forget a session whose send failed.
+export class ActivityMemo {
+  private readonly sent = new Map<string, string>();
+
+  // The content to send for the session now, or nothing when it is what
+  // was sent last or there is none; taken as sent.
+  take(sessionId: string, a: { working: boolean; notice?: Notice }): ActivityContent | undefined {
+    const c = activityContent(a);
+    if (!c) return undefined;
+    const key = `${c.status}\n${c.detail}`;
+    if (this.sent.get(sessionId) === key) return undefined;
+    this.sent.set(sessionId, key);
+    return c;
+  }
+
+  forget(sessionId: string): void {
+    this.sent.delete(sessionId);
+  }
+
+  clear(): void {
+    this.sent.clear();
+  }
 }

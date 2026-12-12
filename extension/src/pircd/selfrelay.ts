@@ -12,6 +12,7 @@ import { loadOrCreateKey, RelayConnection, type ConnectionOptions, type Connecti
 
 import type { HostConfig } from "../config.ts";
 import { HOSTED_PAYLOAD_BYTES, type Carried, type HostedStatus } from "../hosted.ts";
+import { ActivityMemo, activityUpdateFrame } from "../notice.ts";
 import { V2_FRAME_MIN } from "./derive.ts";
 import type { ModelChannel, ModelHost } from "./model.ts";
 
@@ -42,6 +43,8 @@ interface Conn {
   conn: Pick<RelayConnection, "start" | "stop" | "send" | "current">;
   ready: boolean;
   sessions: Set<string>;
+  // The Live Activity content last sent on this connection, per session.
+  activities: ActivityMemo;
   linger?: ReturnType<typeof setTimeout>;
 }
 
@@ -145,8 +148,14 @@ export class SelfRelay {
     k.linger = undefined;
     k.sessions.add(c.sessionId);
     if (!k.ready) return false;
-    const payload = toBinary(SessionAnnouncementSchema, c.announcement());
-    return k.conn.send(create(FrameSchema, { body: { case: "sessionAnnounce", value: { session: this.ref(instance, c.sessionId), payload, push } } }));
+    const a = c.announcement();
+    const ref = this.ref(instance, c.sessionId);
+    if (!k.conn.send(create(FrameSchema, { body: { case: "sessionAnnounce", value: { session: ref, payload: toBinary(SessionAnnouncementSchema, a), push } } }))) return false;
+    // Live Activity: what the lock screen shows, when it changed (a turn
+    // began, or ended with a notice), for the activity the app registered.
+    const content = k.activities.take(c.sessionId, a);
+    if (content && !k.conn.send(activityUpdateFrame(ref, content))) k.activities.forget(c.sessionId);
+    return true;
   }
 
   broadcast(sessionId: string, m: SessionMessage | Uint8Array, instanceId = this.sink.instanceId): void {
@@ -160,6 +169,7 @@ export class SelfRelay {
     const instance = c.instanceId ?? this.sink.instanceId;
     const k = this.conns.get(instance);
     if (!k || !k.sessions.delete(c.sessionId)) return;
+    k.activities.forget(c.sessionId);
     if (k.ready) k.conn.send(create(FrameSchema, { body: { case: "sessionEnd", value: { session: this.ref(instance, c.sessionId) } } }));
     if (instance !== this.sink.instanceId && !k.sessions.size) {
       clearTimeout(k.linger);
@@ -203,7 +213,7 @@ export class SelfRelay {
     if (this.stopped || !this.key) return undefined;
     const had = this.conns.get(instance);
     if (had) return had;
-    const k: Conn = { ready: false, sessions: new Set(), conn: undefined! };
+    const k: Conn = { ready: false, sessions: new Set(), activities: new ActivityMemo(), conn: undefined! };
     k.conn = this.connect({
       url: this.config.relay!,
       role: "host",
@@ -232,6 +242,9 @@ export class SelfRelay {
   private onState(instance: string, k: Conn, s: ConnectionState): void {
     const was = k.ready;
     k.ready = s.kind === "ready";
+    // A relay that came back may have restarted and holds no activity
+    // content: it goes again with the announcements.
+    if (k.ready && !was) k.activities.clear();
     if (instance === this.sink.instanceId) {
       if (was && !k.ready) {
         for (const [key, c] of this.clients) {

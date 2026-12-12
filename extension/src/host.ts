@@ -27,7 +27,7 @@ import type { PiFrameKind } from "./pircd/wire.ts";
 import { ComputerJoin, joinWidget, qrLines } from "./join.ts";
 import { Hosted, HOSTED_PAYLOAD_BYTES, type HostedStatus } from "./hosted.ts";
 import { errorText, Live, REQUESTS, type NoticeMemo, type Sink } from "./live.ts";
-import { activityUpdateFrame } from "./notice.ts";
+import { ActivityMemo, activityUpdateFrame } from "./notice.ts";
 import { Uploads, type Saved } from "./attachments.ts";
 import { builtInLauncher, LAUNCH_ENV, LauncherChoice, piCommand, runnable, type Launcher } from "./launch.ts";
 import { envReport, herdrAt, Launching, ownReport, parseLaunch, tmuxAt } from "./launching.ts";
@@ -161,6 +161,8 @@ export class Host implements Sink {
 
   // Files on their way from clients, and those saved for sessions.
   private readonly uploads = new Uploads();
+  // The Live Activity content last sent to a self-hosted relay, per session.
+  private readonly activities = new ActivityMemo();
   private swept = false;
 
   constructor(
@@ -316,7 +318,10 @@ export class Host implements Sink {
     if (m && this.carrier?.model) return;
     if (this.carrier) this.carrier.send({ case: "sessionGone", value: { sessionId: live.sessionId } });
     else if (this.hosted) this.hosted.end(live);
-    else this.conn?.send(create(FrameSchema, { body: { case: "sessionEnd", value: { session: live.ref } } }));
+    else {
+      this.activities.forget(live.sessionId);
+      this.conn?.send(create(FrameSchema, { body: { case: "sessionEnd", value: { session: live.ref } } }));
+    }
   }
 
   // (Re)connects with the current configuration; token, when given, is a
@@ -620,6 +625,9 @@ export class Host implements Sink {
       }
     }
     if (s.kind === "ready") {
+      // A relay that came back may have restarted and holds no activity
+      // content: send it again with the announcements.
+      this.activities.clear();
       if (this.live) this.announce(this.live);
       if (this.suspended) this.announce(this.suspended);
       void this.places.refresh();
@@ -845,13 +853,15 @@ export class Host implements Sink {
         sent = this.conn?.send(create(FrameSchema, {
           body: { case: "sessionAnnounce", value: { session: live.ref, payload: live.announcementBytes(), push } },
         }));
-        // Live Activity (self-hosted): when this announcement carries a fresh
-        // notice, hand the relay the status to show on the lock screen, for
-        // the activity the app registered for the session. Hosted and carried
-        // sessions go through pircd, which does not send these yet.
-        if (sent && push && live.notice.notice) {
-          const activity = activityUpdateFrame(live.ref, live.notice.notice);
-          if (activity) this.conn?.send(activity);
+        // Live Activity (self-hosted): when what the lock screen shows
+        // changed (a turn began, or ended with a notice), hand the relay the
+        // content for the activity the app registered for the session. Not
+        // on a hosted relay: its announcements are sealed, and this would
+        // tell it in the clear what the session does.
+        if (sent) {
+          const a = live.announcement();
+          const c = this.activities.take(live.sessionId, a);
+          if (c && !this.conn?.send(activityUpdateFrame(live.ref, c))) this.activities.forget(live.sessionId);
         }
       }
     } catch (e) {
