@@ -33,19 +33,20 @@ type Config struct {
 	Apps []string
 	// Proxies whose X-Forwarded-For is believed.
 	TrustedProxies []netip.Prefix
-	// Registrations a minute from one address, and wakes a minute for one
-	// token. Wakes are not limited by address: a relay sends every phone's
-	// from one.
-	RegistersPerMinute, WakesPerMinute int
-	Logger                             *slog.Logger
-	Now                                func() time.Time
+	// Registrations a minute from one address, and wakes and Live
+	// Activity pushes a minute for one token. Wakes are not limited by
+	// address: a relay sends every phone's from one.
+	RegistersPerMinute, WakesPerMinute, ActivitiesPerMinute int
+	Logger                                                  *slog.Logger
+	Now                                                     func() time.Time
 }
 
 type Gateway struct {
-	cfg       Config
-	apps      map[string]bool
-	registers *limiter
-	wakes     *limiter
+	cfg        Config
+	apps       map[string]bool
+	registers  *limiter
+	wakes      *limiter
+	activities *limiter
 
 	mu sync.Mutex
 	// Counters since the last Counters call: registrations by platform and
@@ -68,6 +69,9 @@ func New(cfg Config) (*Gateway, error) {
 	if cfg.WakesPerMinute == 0 {
 		cfg.WakesPerMinute = 6
 	}
+	if cfg.ActivitiesPerMinute == 0 {
+		cfg.ActivitiesPerMinute = 30
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -80,6 +84,7 @@ func New(cfg Config) (*Gateway, error) {
 	}
 	g.registers = newLimiter(cfg.RegistersPerMinute, cfg.Now)
 	g.wakes = newLimiter(cfg.WakesPerMinute, cfg.Now)
+	g.activities = newLimiter(cfg.ActivitiesPerMinute, cfg.Now)
 	return g, nil
 }
 
@@ -90,6 +95,7 @@ func (g *Gateway) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/register", g.register)
 	mux.HandleFunc("POST /v1/wake", g.wake)
+	mux.HandleFunc("POST /v1/activity", g.activity)
 	return mux
 }
 
@@ -153,13 +159,20 @@ func (g *Gateway) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Platform, Token, Environment, App, Version string
+		Platform, Token, Environment, App, Version, Kind string
 	}
 	if err := decode(r, &req); err != nil {
 		refuse(w, http.StatusBadRequest, "a JSON body is needed")
 		return
 	}
-	t := Target{Platform: req.Platform, Environment: req.Environment, App: req.App, Token: req.Token}
+	kind := req.Kind
+	if kind == "" || kind == "device" {
+		kind = KindDevice
+	} else if kind != KindActivity {
+		refuse(w, http.StatusBadRequest, "kind is device or activity")
+		return
+	}
+	t := Target{Platform: req.Platform, Environment: req.Environment, App: req.App, Token: req.Token, Kind: kind}
 	if msg := g.check(t); msg != "" {
 		refuse(w, http.StatusBadRequest, msg)
 		return
@@ -271,6 +284,76 @@ func (g *Gateway) wake(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadGateway, "the push service refused the push")
 	default:
 		g.count("wake sent " + t.Platform)
+		answer(w, http.StatusOK, map[string]string{})
+	}
+}
+
+// activityTimeout bounds a Live Activity push's answer.
+const activityTimeout = 15 * time.Second
+
+// activity sends a Live Activity update or end a relay asks for. The
+// content state is the app's own JSON and passes through unread; only a
+// sender that serves Live Activities (APNs) can answer it.
+func (g *Gateway) activity(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Handle       string          `json:"handle"`
+		Event        string          `json:"event"`
+		ContentState json.RawMessage `json:"contentState"`
+	}
+	if err := decode(r, &req); err != nil {
+		refuse(w, http.StatusBadRequest, "a JSON body is needed")
+		return
+	}
+	if req.Event != activityUpdate && req.Event != activityEnd {
+		refuse(w, http.StatusBadRequest, "event is update or end")
+		return
+	}
+	// One this key did not make: made with an earlier key, or forged.
+	t, err := g.cfg.Sealer.Open(req.Handle)
+	if err != nil {
+		g.count("activity unknown handle")
+		refuse(w, http.StatusGone, "handle not valid: the app registers again")
+		return
+	}
+	if t.Kind != KindActivity {
+		g.count("activity not an activity handle")
+		refuse(w, http.StatusBadRequest, "that handle is not a Live Activity token")
+		return
+	}
+	if ok, wait := g.activities.take(t.Platform + " " + t.Token); !ok {
+		g.count("activity limited")
+		limited(w, wait)
+		return
+	}
+	if g.check(t) != "" {
+		g.count("activity not served")
+		refuse(w, http.StatusGone, "this gateway no longer serves that handle")
+		return
+	}
+	send := g.sender(t)
+	if send == nil {
+		g.count("activity not served " + t.Platform)
+		notYet(w, t.Platform)
+		return
+	}
+	act, ok := send.(ActivitySender)
+	if !ok {
+		g.count("activity not supported " + t.Platform)
+		refuse(w, http.StatusBadRequest, "Live Activities are not supported for "+t.Platform)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), activityTimeout)
+	defer cancel()
+	switch err := act.SendActivity(ctx, t, req.Event, req.ContentState); {
+	case errors.Is(err, errGone):
+		g.count("activity gone " + t.Platform)
+		refuse(w, http.StatusGone, "the push service no longer knows the token: the app registers again")
+	case err != nil:
+		g.count("activity failed " + t.Platform)
+		g.cfg.Logger.Warn("activity push failed", "platform", t.Platform, "err", err)
+		refuse(w, http.StatusBadGateway, "the push service refused the push")
+	default:
+		g.count("activity sent " + t.Platform)
 		answer(w, http.StatusOK, map[string]string{})
 	}
 }

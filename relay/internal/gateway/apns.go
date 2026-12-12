@@ -172,3 +172,84 @@ func (a *APNsSender) Send(ctx context.Context, t Target) error {
 	}
 	return fmt.Errorf("APNs answered %d %s", resp.StatusCode, body.Reason)
 }
+
+// ActivitySender sends a Live Activity update or end to a target. Only
+// APNs does; the gateway offers /v1/activity to a sender implementing it.
+type ActivitySender interface {
+	Sender
+	SendActivity(ctx context.Context, t Target, event string, contentState json.RawMessage) error
+}
+
+// The events a Live Activity push can carry: new content, or dismiss.
+const (
+	activityUpdate = "update"
+	activityEnd    = "end"
+)
+
+// activityAPS is the aps dictionary of a Live Activity push. The content
+// state is the app's own JSON, passed through as it is.
+type activityAPS struct {
+	Timestamp    int64           `json:"timestamp"`
+	Event        string          `json:"event"`
+	ContentState json.RawMessage `json:"content-state"`
+}
+
+// activityPayload builds a Live Activity push's body: the event and the
+// app's content state, with the time Apple checks the push is fresh.
+func activityPayload(now time.Time, event string, contentState json.RawMessage) ([]byte, error) {
+	if len(contentState) == 0 {
+		contentState = json.RawMessage("{}")
+	}
+	return json.Marshal(struct {
+		APS activityAPS `json:"aps"`
+	}{APS: activityAPS{Timestamp: now.Unix(), Event: event, ContentState: contentState}})
+}
+
+// SendActivity sends a Live Activity push to t: an update with new
+// content, or an end that dismisses the activity. nil when Apple took it,
+// errGone when the token is no longer valid, another error otherwise.
+func (a *APNsSender) SendActivity(ctx context.Context, t Target, event string, contentState json.RawMessage) error {
+	base := a.Production
+	if base == "" {
+		base = APNsProduction
+	}
+	if t.Environment == Development {
+		base = a.Development
+		if base == "" {
+			base = APNsDevelopment
+		}
+	}
+	jwt, err := a.token()
+	if err != nil {
+		return err
+	}
+	payload, err := activityPayload(a.now(), event, contentState)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/3/device/"+t.Token, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("authorization", "bearer "+jwt)
+	req.Header.Set("apns-push-type", "liveactivity")
+	req.Header.Set("apns-priority", "10")
+	req.Header.Set("apns-topic", t.App+".push-type.liveactivity")
+	req.Header.Set("content-type", "application/json")
+	resp, err := a.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var body struct{ Reason string }
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&body)
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		return nil
+	case resp.StatusCode == http.StatusGone, resp.StatusCode == http.StatusBadRequest && body.Reason == "BadDeviceToken":
+		return errGone
+	case resp.StatusCode == http.StatusForbidden && (body.Reason == "ExpiredProviderToken" || body.Reason == "InvalidProviderToken"):
+		a.forget()
+	}
+	return fmt.Errorf("APNs answered %d %s", resp.StatusCode, body.Reason)
+}

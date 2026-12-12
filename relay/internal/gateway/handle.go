@@ -20,6 +20,11 @@ type Target struct {
 	Environment string `json:"e,omitempty"`
 	App         string `json:"a"`
 	Token       string `json:"t"`
+	// Kind says what the token is for: a device (the empty kind, woken
+	// with an alert push) or a Live Activity (updated and ended with
+	// ActivityKit pushes). A handle made before kinds existed carries no
+	// kind and reads as a device.
+	Kind string `json:"k,omitempty"`
 }
 
 // Platforms, and APNs's environments.
@@ -28,6 +33,12 @@ const (
 	FCM         = "fcm"
 	Development = "development"
 	Production  = "production"
+)
+
+// Target kinds: a device token (the empty kind) or a Live Activity token.
+const (
+	KindDevice   = ""
+	KindActivity = "activity"
 )
 
 // handleVersion is the handle's first byte, so that its form can change.
