@@ -26,7 +26,7 @@ import { execFile, spawn as spawnChild, type ChildProcess, type SpawnOptions } f
 import { userInfo } from "node:os";
 
 import { LAUNCH_ENV, launchFolder, onPath, STARTED_MS } from "./launch.ts";
-import { herdrSession } from "./place.ts";
+import { herdrSession, tmuxFields } from "./place.ts";
 import { rexBackground, rexBin, rexNewTab, rexServer, rexStarted, REX_BACKGROUND, type RexAt } from "./rex.ts";
 
 export const BACKGROUND_SESSION = "pirc";
@@ -508,7 +508,7 @@ export function envReport(env: NodeJS.ProcessEnv, command: string[] = [], rex?: 
 /** This process's tmux session and window, as its server names them now. */
 export async function tmuxAt(env: NodeJS.ProcessEnv, run: Run = runTool): Promise<{ session: string; window: string } | undefined> {
   if (!env.TMUX || !env.TMUX_PANE) return undefined;
-  const [session = "", window = ""] = (await run("tmux", ["display-message", "-p", "-t", env.TMUX_PANE, "#{session_name}\t#{window_name}"], env)).replace(/\n$/, "").split("\t");
+  const [session = "", window = ""] = await tmuxFields(env, env.TMUX_PANE, ["session_name", "window_name"], run);
   return { session, window };
 }
 

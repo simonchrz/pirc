@@ -73,10 +73,17 @@ export function run(cmd: string, args: string[], env: NodeJS.ProcessEnv): Promis
 export async function tmuxPlace(env: NodeJS.ProcessEnv): Promise<Place | undefined> {
   const pane = env.TMUX_PANE;
   if (!env.TMUX || !pane) return undefined;
-  // $TMUX names the server's socket, so this asks the server pi runs in.
-  const out = await run("tmux", ["display-message", "-p", "-t", pane, "#{session_name}\t#{window_index}\t#{window_name}"], env);
-  const [group, windowNumber, window] = out.replace(/\n$/, "").split("\t");
+  const [group, windowNumber, window] = await tmuxFields(env, pane, ["session_name", "window_index", "window_name"]);
   return place({ kind: "tmux", group, window, windowNumber: Number(windowNumber) });
+}
+
+// Format variables of a tmux pane, one display-message each, side by side.
+// Not one format with a separator: tmux 3.8 prints control characters in a
+// format's output as "_", a tab or newline between fields included, and a
+// name may hold any printable character (a session's ":" too). $TMUX names
+// the server's socket, so this asks the server pi runs in.
+export function tmuxFields(env: NodeJS.ProcessEnv, pane: string, names: string[], exec: typeof run = run): Promise<string[]> {
+  return Promise.all(names.map(async (n) => (await exec("tmux", ["display-message", "-p", "-t", pane, `#{${n}}`], env)).replace(/\n$/, "")));
 }
 
 // --- herdr -------------------------------------------------------------

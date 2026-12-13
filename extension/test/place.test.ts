@@ -33,13 +33,20 @@ test("tmux: the session and window pi's pane is in", { skip: !hasTmux() && "no t
   const tmux = (...a: string[]) => execFileSync("tmux", ["-L", server, ...a], { encoding: "utf8" }).trim();
   tmux("-f", "/dev/null", "new-session", "-d", "-s", "my work", "-n", "tests", "sleep 30");
   try {
-    const [socket, pane] = tmux("display-message", "-p", "-t", "=my work:", "#{socket_path}\t#{pane_id}").split("\t");
+    // One field a call: tmux 3.8 prints a tab in a format as "_".
+    const socket = tmux("display-message", "-p", "-t", "=my work:", "#{socket_path}");
+    const pane = tmux("display-message", "-p", "-t", "=my work:", "#{pane_id}");
     const env = { ...process.env, TMUX: `${socket},0,0`, TMUX_PANE: pane };
     assert.deepEqual(plain(await tmuxPlace(env)), {
       kind: "tmux", group: "my work", groupNumber: undefined, window: "tests", windowNumber: 0, pane: "", display: "",
     });
     tmux("rename-window", "-t", "=my work:", "renamed");
     assert.equal((await tmuxPlace(env))?.window, "renamed");
+    // A name may hold what a separator would be.
+    tmux("rename-session", "-t", "=my work", "my: work_1");
+    assert.deepEqual(plain(await tmuxPlace(env)), {
+      kind: "tmux", group: "my: work_1", groupNumber: undefined, window: "renamed", windowNumber: 0, pane: "", display: "",
+    });
     assert.equal(await tmuxPlace({ PATH: process.env.PATH }), undefined, "not in tmux");
   } finally {
     tmux("kill-server");
