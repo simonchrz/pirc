@@ -134,11 +134,17 @@ export interface ActivityContent {
   detail: string;
 }
 
-// The Live Activity content an announcement stands for: "running" while the
-// agent works, else the status of its latest notice with the notice's text,
-// and nothing for a session that has raised none yet. A muted session is
-// shown too: the lock screen's activity is silent, unlike a notification.
-export function activityContent(a: { working: boolean; notice?: Notice }): ActivityContent | undefined {
+// The Live Activity content an announcement stands for: "question" while a
+// question waits for its answer, with the newest one's text as its notice
+// has it; "running" while the agent works; else the status of its latest
+// notice with the notice's text, and nothing for a session that has raised
+// none yet. A question goes first because the turn that asks one, from a
+// tool call such as a questionnaire, still counts as working. A muted
+// session is shown too: the lock screen's activity is silent, unlike a
+// notification.
+export function activityContent(a: { working: boolean; notice?: Notice; questions?: readonly Question[] }): ActivityContent | undefined {
+  const asked = a.questions?.at(-1);
+  if (asked) return { status: activityStatus(NoticeKind.QUESTION)!, detail: questionNotice(asked, 0n).text };
   if (a.working) return { status: ACTIVITY_RUNNING, detail: "" };
   const status = a.notice && activityStatus(a.notice.kind);
   return status ? { status, detail: a.notice!.text } : undefined;
@@ -160,7 +166,7 @@ export class ActivityMemo {
 
   // The content to send for the session now, or nothing when it is what
   // was sent last or there is none; taken as sent.
-  take(sessionId: string, a: { working: boolean; notice?: Notice }): ActivityContent | undefined {
+  take(sessionId: string, a: { working: boolean; notice?: Notice; questions?: readonly Question[] }): ActivityContent | undefined {
     const c = activityContent(a);
     if (!c) return undefined;
     const key = `${c.status}\n${c.detail}`;

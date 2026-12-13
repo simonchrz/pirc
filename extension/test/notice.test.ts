@@ -95,6 +95,30 @@ test("the Live Activity content: running while working, else the latest notice",
   assert.equal(activityContent({ working: false, notice: create(NoticeSchema, { number: 8n, kind: NoticeKind.UNSPECIFIED }) }), undefined);
 });
 
+test("the Live Activity content: a question waiting goes before running", () => {
+  const done = create(NoticeSchema, { number: 7n, kind: NoticeKind.FINISHED, text: "All done" });
+  const first = create(QuestionSchema, { id: "q1", title: "Which branch?", message: "main or dev" });
+  const second = create(QuestionSchema, { id: "q2", title: "Push now?" });
+  // A questionnaire is a tool call: the turn still works while it waits.
+  assert.deepEqual(activityContent({ working: true, notice: done, questions: [first] }), { status: "question", detail: "Which branch? main or dev" });
+  // Several at once: the newest, as the question notice has it.
+  assert.deepEqual(activityContent({ working: true, questions: [first, second] }), { status: "question", detail: "Push now?" });
+  // Asked outside a turn (before_agent_start, say).
+  assert.deepEqual(activityContent({ working: false, notice: done, questions: [second] }), { status: "question", detail: "Push now?" });
+  // Answered: back to running, or to the notice once the turn is over.
+  assert.deepEqual(activityContent({ working: true, notice: done, questions: [] }), { status: "running", detail: "" });
+  assert.deepEqual(activityContent({ working: false, notice: done, questions: [] }), { status: "finished", detail: "All done" });
+});
+
+test("the memo sends a question once, and running again once it is answered", () => {
+  const memo = new ActivityMemo();
+  const q = create(QuestionSchema, { id: "q1", title: "Push now?" });
+  assert.deepEqual(memo.take("s1", { working: true }), { status: "running", detail: "" });
+  assert.deepEqual(memo.take("s1", { working: true, questions: [q] }), { status: "question", detail: "Push now?" });
+  assert.equal(memo.take("s1", { working: true, questions: [q] }), undefined);
+  assert.deepEqual(memo.take("s1", { working: true, questions: [] }), { status: "running", detail: "" });
+});
+
 test("the frame for the relay carries status and detail", () => {
   const ref = create(SessionRefSchema, { hostKey: new Uint8Array(32), sessionId: "s1", instanceId: "i1" });
   const f = activityUpdateFrame(ref, { status: "finished", detail: "All done" });
